@@ -39,9 +39,42 @@ bool inflateStream(const std::string& in, int windowBits, std::string& out) {
     return true;
 }
 
-// 1f 8b = gzip. (Raw zlib streams are not guessed: a text reply could start with those bytes.)
+std::string lowerAscii(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    return s;
+}
+
+// 1f 8b 08 = gzip deflate member. (Raw zlib streams are only tried when Content-Encoding says deflate.)
 bool looksGzip(const std::string& s) {
-    return s.size() > 18 && (unsigned char)s[0] == 0x1f && (unsigned char)s[1] == 0x8b;
+    return s.size() > 18 && (unsigned char)s[0] == 0x1f && (unsigned char)s[1] == 0x8b &&
+           (unsigned char)s[2] == 0x08;
+}
+
+bool decodeContentEncoding(const std::string& raw, const std::string& contentEncoding, std::string& out,
+                           std::string* error) {
+    const std::string enc = lowerAscii(contentEncoding);
+    if (enc.find("gzip") != std::string::npos || enc.find("x-gzip") != std::string::npos || looksGzip(raw)) {
+        if (inflateStream(raw, 16 + MAX_WBITS, out)) return true;
+        // If Content-Encoding explicitly claimed gzip and inflation failed, don't feed corrupt bytes onward.
+        if (enc.find("gzip") != std::string::npos) {
+            if (error) *error = "failed to decompress gzip HTTP response (" + std::to_string(raw.size()) + " bytes)";
+            return false;
+        }
+        out = raw;
+        return true;
+    }
+    if (enc.find("deflate") != std::string::npos) {
+        if (inflateStream(raw, MAX_WBITS, out) || inflateStream(raw, -MAX_WBITS, out)) return true;
+        if (error) *error = "failed to decompress deflate HTTP response (" + std::to_string(raw.size()) + " bytes)";
+        return false;
+    }
+    if (enc.find("br") != std::string::npos || enc.find("zstd") != std::string::npos) {
+        if (error) *error = "unsupported HTTP Content-Encoding: " + contentEncoding;
+        return false;
+    }
+    out = raw;
+    return true;
 }
 
 // Bytes that are not valid UTF-8 are taken as Latin-1 (what the site stores), valid sequences stay.
@@ -64,12 +97,6 @@ std::string toValidUtf8(const std::string& s) {
         }
     }
     return out;
-}
-
-std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-    return s;
 }
 
 bool startsWithNoCase(const std::string& s, size_t at, const char* what) {
@@ -249,10 +276,45 @@ std::string snippet(const std::string& body) {
 
 }  // namespace
 
+std::string extractContentEncoding(const std::string& headers) {
+    size_t pos = 0;
+    while (pos < headers.size()) {
+        size_t end = headers.find('\n', pos);
+        if (end == std::string::npos) end = headers.size();
+        std::string line = headers.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t colon = line.find(':');
+        if (colon != std::string::npos) {
+            const std::string name = lowerAscii(line.substr(0, colon));
+            if (name == "content-encoding") {
+                std::string val = line.substr(colon + 1);
+                const size_t a = val.find_first_not_of(" \t");
+                if (a == std::string::npos) return std::string();
+                const size_t b = val.find_last_not_of(" \t");
+                return lowerAscii(val.substr(a, b - a + 1));
+            }
+        }
+        pos = end + 1;
+    }
+    return std::string();
+}
+
+bool looksLevelXml(const std::string& xml) {
+    size_t i = 0;
+    if (xml.size() >= 3 && (unsigned char)xml[0] == 0xEF && (unsigned char)xml[1] == 0xBB && (unsigned char)xml[2] == 0xBF)
+        i = 3;
+    i = xml.find_first_not_of(" \t\r\n", i);
+    if (i == std::string::npos || xml[i] != '<') return false;
+    return xml.find("<levelXML", i) != std::string::npos || xml.find("<info", i) != std::string::npos;
+}
+
 std::string normalizeReply(const std::string& raw) {
-    std::string body = raw;
-    std::string inflated;
-    if (looksGzip(body) && inflateStream(body, 16 + MAX_WBITS, inflated)) body = inflated;
+    return normalizeReply(raw, std::string());
+}
+
+std::string normalizeReply(const std::string& raw, const std::string& contentEncoding) {
+    std::string body;
+    if (!decodeContentEncoding(raw, contentEncoding, body, nullptr)) body = raw;
     if (body.size() >= 3 && (unsigned char)body[0] == 0xEF && (unsigned char)body[1] == 0xBB && (unsigned char)body[2] == 0xBF)
         body.erase(0, 3);
     const size_t first = body.find_first_not_of(" \t\r\n");
@@ -283,8 +345,22 @@ bool classifyReply(const std::string& body, int httpStatus, std::string* error) 
 
 bool parseLevelList(const std::string& rawBody, int httpStatus, std::vector<OnlineLevelInfo>& levels, int* page,
                     int* perPage, std::string* error) {
+    return parseLevelList(rawBody, httpStatus, std::string(), levels, page, perPage, error);
+}
+
+bool parseLevelList(const std::string& rawBody, int httpStatus, const std::string& contentEncoding,
+                    std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error) {
     levels.clear();
-    const std::string body = normalizeReply(rawBody);
+    std::string decoded;
+    std::string decErr;
+    if (!decodeContentEncoding(rawBody, contentEncoding, decoded, &decErr)) {
+        if (error) {
+            *error = decErr;
+            if (httpStatus > 0) *error += " (HTTP " + std::to_string(httpStatus) + ")";
+        }
+        return false;
+    }
+    const std::string body = normalizeReply(decoded, std::string());
     if (classifyReply(body, httpStatus, error)) return false;
     if (body.empty()) {  // some multi-word searches come back as a zero-byte 200
         if (page) *page = 1;
@@ -305,16 +381,27 @@ bool parseLevelList(const std::string& rawBody, int httpStatus, std::vector<Onli
 }
 
 bool decryptRecord(const std::string& rawRecord, int authorId, std::string& xml, std::string* error) {
-    std::string record = rawRecord;
-    std::string inflated;
-    if (looksGzip(record) && inflateStream(record, 16 + MAX_WBITS, inflated)) record = inflated;
+    return decryptRecord(rawRecord, authorId, 0, std::string(), xml, error);
+}
+
+bool decryptRecord(const std::string& rawRecord, int authorId, int httpStatus, const std::string& contentEncoding,
+                   std::string& xml, std::string* error) {
+    const std::string status = httpStatus > 0 ? " (HTTP " + std::to_string(httpStatus) + ")" : std::string();
+    std::string record;
+    std::string decErr;
+    if (!decodeContentEncoding(rawRecord, contentEncoding, record, &decErr)) {
+        if (error) *error = decErr + status;
+        return false;
+    }
     std::string err;
-    if (classifyReply(record, 0, &err)) {
+    if (classifyReply(record, httpStatus, &err)) {
         if (error) *error = err;
         return false;
     }
     if (record.empty() || record.size() % 8 != 0) {
-        if (error) *error = "level data is damaged";
+        if (error) {
+            *error = "level data is damaged" + status + " (" + std::to_string(record.size()) + " bytes)";
+        }
         return false;
     }
     const std::string key = kKeyPrefix + std::to_string(authorId);
@@ -327,20 +414,37 @@ bool decryptRecord(const std::string& rawRecord, int authorId, std::string& xml,
                    BF_DECRYPT);
     const unsigned pad = plain.back();
     if (pad < 1 || pad > 8) {
-        if (error) *error = "level data could not be decrypted";
+        if (error) {
+            *error = "level data could not be decrypted" + status + " (" + std::to_string(record.size()) + " bytes)";
+        }
         return false;
     }
     for (size_t i = plain.size() - pad; i < plain.size(); ++i) {
         if (plain[i] != pad) {
-            if (error) *error = "level data could not be decrypted";
+            if (error) {
+                *error = "level data could not be decrypted" + status + " (" + std::to_string(record.size()) + " bytes)";
+            }
             return false;
         }
     }
     plain.resize(plain.size() - pad);
     std::string packed(reinterpret_cast<const char*>(plain.data()), plain.size());
     std::string out;
-    if (!inflateStream(packed, MAX_WBITS, out)) {
-        if (error) *error = "level data could not be unpacked";
+    if (!inflateStream(packed, MAX_WBITS, out) && !inflateStream(packed, -MAX_WBITS, out)) {
+        if (error) {
+            *error = "level data could not be unpacked" + status + " (" + std::to_string(packed.size()) + " bytes)";
+        }
+        return false;
+    }
+    // Strip optional UTF-8 BOM so XML parsers always see '<' first.
+    if (out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF) {
+        out.erase(0, 3);
+    }
+    if (!looksLevelXml(out)) {
+        if (error) {
+            *error = "level data is not valid level XML" + status + " (" + std::to_string(out.size()) +
+                     " bytes, starts: \"" + snippet(out) + "\")";
+        }
         return false;
     }
     xml.swap(out);

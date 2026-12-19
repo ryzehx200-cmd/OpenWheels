@@ -6,6 +6,7 @@
 #include "online/replays/Aes128.h"  // portable AES: OpenSSL AES does not link on Android arm64
 
 #include "cocos2d.h"
+#include "online/Protocol.h"
 #include "online/account/TjfAccount.h"
 
 USING_NS_CC;
@@ -95,11 +96,12 @@ RequestId ReplayApi::download(const ReplayInfo& replay, const OnlineLevelInfo& l
     using account::TjfServices;
     const int authorId = level.authorId;
     const std::string path = cacheDir() + std::to_string(replay.id) + ".cmb";
-    auto handle = [done, authorId, path](bool fresh, const std::string& body, const std::string& transportError) {
+    auto handle = [done, authorId, path](bool fresh, const std::string& body, int status,
+                                         const std::string& encoding, const std::string& transportError) {
         ReplayInput input;
         std::string replayBytes, record, xml, error = transportError;
         bool ok = error.empty() && splitCombinedRecord(body, replayBytes, record, &error) &&
-                  HWApi::decryptRecord(record, authorId, xml, &error);
+                  HWApi::decryptRecord(record, authorId, status, encoding, xml, &error);
         if (ok) {
             input = ReplayInput::fromBytes(replayBytes);
             if (fresh) {
@@ -114,14 +116,17 @@ RequestId ReplayApi::download(const ReplayInfo& replay, const OnlineLevelInfo& l
     if (FileUtils::getInstance()->isFileExist(path)) {
         const std::string body = readFile(path);
         Director::getInstance()->getScheduler()->performFunctionInCocosThread(
-            [handle, body]() { handle(false, body, body.empty() ? "cache unreadable" : std::string()); });
+            [handle, body]() { handle(false, body, 0, std::string(), body.empty() ? "cache unreadable" : std::string()); });
         return 0;
     }
     return HWApi::getInstance()->request(
         "replay.hw",
         TjfServices::form({{"replay_id", std::to_string(replay.id)}, {"level_id", std::to_string(level.id)},
                            {"action", "get_cmb_records"}}),
-        false, [handle](const HWApi::RawResponse& r) { handle(true, r.body, r.ok ? std::string() : r.error); });
+        false, [handle](const HWApi::RawResponse& r) {
+            handle(true, r.body, (int)r.status, proto::extractContentEncoding(r.headers),
+                   r.ok ? std::string() : r.error);
+        });
 }
 
 bool ReplayApi::postEncrypt(const std::string& plain, std::string* cipherB64, std::string* ivHex,

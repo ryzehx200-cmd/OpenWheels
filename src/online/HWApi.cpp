@@ -160,7 +160,7 @@ void sortLevels(std::vector<OnlineLevelInfo>& v, SortBy s) {
 struct HWApi::Pending {
     std::string endpoint;
     std::string body;
-    std::function<void(bool, const std::string&, const std::string&)> done;
+    std::function<void(bool, const std::string&, const std::string&, int, const std::string&)> done;
     // ONLINE (PC addition): raw requests (account / replay modules)
     bool get = false;
     RawCallback raw;
@@ -221,7 +221,7 @@ void HWApi::cancelAll() {
 }
 
 void HWApi::post(const std::string& endpoint, const std::string& body,
-                 std::function<void(bool, const std::string&, const std::string&)> done) {
+                 std::function<void(bool, const std::string&, const std::string&, int, const std::string&)> done) {
     auto* p = new Pending();
     p->endpoint = endpoint;
     p->body = body;
@@ -256,11 +256,10 @@ void HWApi::pump() {
                                         "Sec-Fetch-Site: same-origin",
                                         "Sec-Fetch-Mode: cors",
                                         "Sec-Fetch-Dest: empty"};
-#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)
-    // cocos2d-x's Android HttpURLConnection defaults to "Accept-Encoding: identity"; advertise
-    // the browser encodings its Java response reader can decode.
-    headers.push_back("Accept-Encoding: gzip, deflate");
-#endif
+    // Note: do NOT set Accept-Encoding manually on Android — HttpURLConnection disables
+    // transparent gzip decompression when the header is set explicitly, which can deliver raw
+    // compressed bytes (including deflate) to the binary record decryptor. Protocol::* still
+    // decodes gzip/deflate using Content-Encoding as a fallback if any stack leaves it on.
     if (!p->get) headers.push_back("Content-Type: application/x-www-form-urlencoded");
     if (_cookieProvider) {
         const std::string cookie = _cookieProvider();
@@ -302,10 +301,11 @@ void HWApi::pump() {
             pump();
             return;
         }
+        const std::string contentEncoding = proto::extractContentEncoding(r.headers);
         if (p->raw) {
             p->raw(r);
         } else {
-            p->done(r.ok, r.error, r.body);
+            p->done(r.ok, r.error, r.body, (int)r.status, contentEncoding);
         }
         // The body may hold a password (login): wipe it once the request (and any retries) finish.
         std::fill(p->body.begin(), p->body.end(), '\0');
@@ -324,8 +324,18 @@ bool HWApi::parseLevelList(const std::string& body, std::vector<OnlineLevelInfo>
     return proto::parseLevelList(body, g_lastStatus, levels, page, perPage, error);
 }
 
+bool HWApi::parseLevelList(const std::string& body, int httpStatus, const std::string& contentEncoding,
+                           std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error) {
+    return proto::parseLevelList(body, httpStatus, contentEncoding, levels, page, perPage, error);
+}
+
 bool HWApi::decryptRecord(const std::string& record, int authorId, std::string& xml, std::string* error) {
     return proto::decryptRecord(record, authorId, xml, error);
+}
+
+bool HWApi::decryptRecord(const std::string& record, int authorId, int httpStatus, const std::string& contentEncoding,
+                          std::string& xml, std::string* error) {
+    return proto::decryptRecord(record, authorId, httpStatus, contentEncoding, xml, error);
 }
 
 RequestId HWApi::listLevels(const LevelQuery& query, ListCallback callback) {
@@ -368,11 +378,12 @@ RequestId HWApi::listLevels(const LevelQuery& query, ListCallback callback) {
                      {"sterm", query.term}, {"page", page}, {"sortby", sortName(query.sortBy)},
                      {"uploaded", uploadedName(query.uploaded)}});
     }
-    post("get_level.hw", body, [this, deliver, query, page](bool ok, const std::string& err, const std::string& data) {
+    post("get_level.hw", body, [this, deliver, query, page](bool ok, const std::string& err, const std::string& data,
+                                                             int status, const std::string& encoding) {
         std::vector<OnlineLevelInfo> levels;
         int pg = 1, pp = 0;
         std::string perr = err;
-        if (ok) ok = parseLevelList(data, levels, &pg, &pp, &perr);
+        if (ok) ok = parseLevelList(data, status, encoding, levels, &pg, &pp, &perr);
         // The site answers multi-word searches ("Spinning Gears") with nothing at all: search for the
         // longest word instead and keep the levels that contain every word.
         const std::vector<std::string> ws = proto::splitWords(query.term);
@@ -383,11 +394,12 @@ RequestId HWApi::listLevels(const LevelQuery& query, ListCallback callback) {
             const std::string retry = form({{"action", query.searchBy == SearchBy::Name ? "search_by_name" : "search_by_user"},
                                             {"sterm", longest}, {"page", page}, {"sortby", sortName(query.sortBy)},
                                             {"uploaded", uploadedName(query.uploaded)}});
-            post("get_level.hw", retry, [deliver, query](bool ok2, const std::string& err2, const std::string& data2) {
+            post("get_level.hw", retry, [deliver, query](bool ok2, const std::string& err2, const std::string& data2,
+                                                         int status2, const std::string& encoding2) {
                 std::vector<OnlineLevelInfo> all, hits;
                 int pg2 = 1, pp2 = 0;
                 std::string perr2 = err2;
-                if (ok2) ok2 = parseLevelList(data2, all, &pg2, &pp2, &perr2);
+                if (ok2) ok2 = parseLevelList(data2, status2, encoding2, all, &pg2, &pp2, &perr2);
                 for (auto& l : all)
                     if (matches(l, query)) hits.push_back(l);
                 deliver(ok2, perr2, hits, pg2, pp2);
@@ -411,11 +423,12 @@ RequestId HWApi::listFeatured(ListCallback callback) {
         return listLevels(q, callback);
     }
     post("get_level.hw", form({{"action", "get_featured"}}),
-         [deliver](bool ok, const std::string& err, const std::string& data) {
+         [deliver](bool ok, const std::string& err, const std::string& data, int status,
+                   const std::string& encoding) {
              std::vector<OnlineLevelInfo> levels;
              int pg = 1, pp = 0;
              std::string perr = err;
-             if (ok) ok = parseLevelList(data, levels, &pg, &pp, &perr);
+             if (ok) ok = parseLevelList(data, status, encoding, levels, &pg, &pp, &perr);
              deliver(ok, perr, levels, pg, pp);
          });
     return id;
@@ -427,10 +440,11 @@ RequestId HWApi::getLevelInfo(int levelId, InfoCallback callback) {
         if (std::find(_cancelled.begin(), _cancelled.end(), id) != _cancelled.end()) return;
         callback(ok, err, l);
     };
-    auto handle = [deliver, levelId](bool ok, const std::string& err, const std::string& data) {
+    auto handle = [deliver, levelId](bool ok, const std::string& err, const std::string& data, int status,
+                                     const std::string& encoding) {
         std::vector<OnlineLevelInfo> levels;
         std::string perr = err;
-        if (ok) ok = parseLevelList(data, levels, nullptr, nullptr, &perr);
+        if (ok) ok = parseLevelList(data, status, encoding, levels, nullptr, nullptr, &perr);
         if (ok && levels.empty()) {
             ok = false;
             perr = "level " + std::to_string(levelId) + " not found";
@@ -441,7 +455,7 @@ RequestId HWApi::getLevelInfo(int levelId, InfoCallback callback) {
         const std::string path = _fixtures + std::to_string(levelId) + ".meta.xml";
         const std::string data = FileUtils::getInstance()->getStringFromFile(path);
         Director::getInstance()->getScheduler()->performFunctionInCocosThread(
-            [handle, data]() { handle(!data.empty(), "not in fixtures", data); });
+            [handle, data]() { handle(!data.empty(), "not in fixtures", data, 200, std::string()); });
         return id;
     }
     post("get_level.hw", form({{"level_id", std::to_string(levelId)}, {"action", "get_level"}}), handle);
@@ -458,20 +472,42 @@ RequestId HWApi::downloadLevel(const OnlineLevelInfo& level, bool countPlay, Lev
         if (std::find(_cancelled.begin(), _cancelled.end(), id) != _cancelled.end()) return;
         callback(ok, err, xml);
     };
-    const std::string cached = cacheDir() + std::to_string(level.id) + ".xml";
+    const std::string dir = cacheDir();
+    const std::string fileName = std::to_string(level.id) + ".xml";
+    const std::string cached = dir + fileName;
     if (FileUtils::getInstance()->isFileExist(cached)) {
         const std::string xml = FileUtils::getInstance()->getStringFromFile(cached);
-        Director::getInstance()->getScheduler()->performFunctionInCocosThread(
-            [deliver, xml]() { deliver(!xml.empty(), "cache unreadable", xml); });
-        return id;
+        if (!xml.empty() && proto::looksLevelXml(xml) && !proto::classifyReply(xml, 0, nullptr)) {
+            Director::getInstance()->getScheduler()->performFunctionInCocosThread(
+                [deliver, xml]() { deliver(true, std::string(), xml); });
+            return id;
+        }
+        // Corrupt or truncated cache entry (e.g. interrupted write on mobile): remove and re-fetch.
+        log("HWApi: removing corrupt cached level %s (%zu bytes)", cached.c_str(), xml.size());
+        FileUtils::getInstance()->removeFile(cached);
     }
     const int authorId = level.authorId;
-    auto handle = [deliver, authorId, cached](bool ok, const std::string& err, const std::string& data) {
+    auto handle = [deliver, authorId, dir, fileName, cached](bool ok, const std::string& err,
+                                                             const std::string& data, int status,
+                                                             const std::string& encoding) {
         std::string xml, derr = err;
-        if (ok) ok = decryptRecord(data, authorId, xml, &derr);
+        if (ok) ok = decryptRecord(data, authorId, status, encoding, xml, &derr);
         if (ok) {
-            FileUtils::getInstance()->createDirectory(cacheDir());
-            FileUtils::getInstance()->writeStringToFile(xml, cached);
+            FileUtils* fu = FileUtils::getInstance();
+            if (fu->isDirectoryExist(dir) || fu->createDirectory(dir)) {
+                const std::string tmpName = fileName + ".tmp";
+                const std::string tmpPath = dir + tmpName;
+                if (fu->writeStringToFile(xml, tmpPath)) {
+                    if (!fu->renameFile(dir, tmpName, fileName)) {
+                        fu->removeFile(tmpPath);
+                        log("HWApi: failed to rename temp cache %s -> %s", tmpPath.c_str(), cached.c_str());
+                    }
+                } else {
+                    log("HWApi: failed to write cache file %s", tmpPath.c_str());
+                }
+            } else {
+                log("HWApi: failed to create cache directory %s", dir.c_str());
+            }
         }
         deliver(ok, derr, xml);
     };
@@ -480,7 +516,7 @@ RequestId HWApi::downloadLevel(const OnlineLevelInfo& level, bool countPlay, Lev
         std::string data;
         if (!d.isNull()) data.assign(reinterpret_cast<const char*>(d.getBytes()), (size_t)d.getSize());
         Director::getInstance()->getScheduler()->performFunctionInCocosThread(
-            [handle, data]() { handle(!data.empty(), "not in fixtures", data); });
+            [handle, data]() { handle(!data.empty(), "not in fixtures", data, 200, std::string()); });
         return id;
     }
     post("get_level.hw",

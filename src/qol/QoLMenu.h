@@ -38,6 +38,7 @@ private:
         RowUpdateCheck,    // qol/UpdateCheck.h
         RowPogoCombo,      // QoL.h pogoJumpCombo
         RowAccessibility,  // ACCESSIBILITY: qol/QoLAccessibilityMenu.h
+        RowTouchLayout,    // mobile touch control editor: qol/QoLTouchLayoutMenu.h
     };
     std::string labelFor(int row) const;
     void rowPressed(cocos2d::Ref* sender);

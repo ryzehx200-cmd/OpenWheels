@@ -10,6 +10,21 @@ USING_NS_CC;
 
 namespace online {
 
+namespace {
+
+void launchConvertedLevel(const std::string& mobileXml, const ConversionReport& r, bool chooseCharacter) {
+    LevelSession* session = LevelSession::getInstance();
+    session->clearLevelData();
+    session->setChapterIndex(LevelStoreChapterImported);
+    session->setLevelDataXML(mobileXml);
+    session->setForceCharacter(r.forceCharacter);
+    session->setCharacterIndex(r.character);
+    session->setVehicleIndex(0);
+    session->playLevel(r.forceCharacter && !chooseCharacter);
+}
+
+}  // namespace
+
 bool startConvertedLevel(const std::string& flashXml, ConversionReport* report, std::string* error,
                          bool chooseCharacter) {
     ConversionReport local;
@@ -19,14 +34,7 @@ bool startConvertedLevel(const std::string& flashXml, ConversionReport* report, 
         if (error) *error = r.error.empty() ? "this level could not be converted" : r.error;
         return false;
     }
-    LevelSession* session = LevelSession::getInstance();
-    session->clearLevelData();
-    session->setChapterIndex(LevelStoreChapterImported);
-    session->setLevelDataXML(xml);
-    session->setForceCharacter(r.forceCharacter);
-    session->setCharacterIndex(r.character);
-    session->setVehicleIndex(0);
-    session->playLevel(r.forceCharacter && !chooseCharacter);
+    launchConvertedLevel(xml, r, chooseCharacter);
     return true;
 }
 
@@ -64,7 +72,6 @@ void playOnlineLevel(const OnlineLevelInfo& level, bool countPlay,
             if (done) done(false, err, report);
             return;
         }
-        std::string error;
         // done() runs before the scene starts so the caller can tear down its UI.
         const std::string mobile = FlashLevelConverter::toMobile(xml, &report);
         if (!report.ok) {
@@ -72,7 +79,8 @@ void playOnlineLevel(const OnlineLevelInfo& level, bool countPlay,
             return;
         }
         if (done) done(true, std::string(), report);
-        if (startConvertedLevel(xml, &report, &error)) replays::beginOnlineRun(level);  // record runs as replays
+        launchConvertedLevel(mobile, report, false);
+        replays::beginOnlineRun(level);  // record runs as replays
     });
 }
 

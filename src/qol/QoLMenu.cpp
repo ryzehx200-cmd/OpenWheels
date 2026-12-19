@@ -13,6 +13,7 @@
 #include "qol/QoLAccessibilityMenu.h"
 #include "qol/QoLControlsMenu.h"
 #include "qol/QoLPadMenu.h"  // PAD (PC addition)
+#include "qol/QoLTouchLayoutMenu.h"  // mobile touch layout editor
 #include "qol/QoLWidgets.h"
 #include "qol/UpdateCheck.h"
 #include "online/FlashPhysics.h"
@@ -83,6 +84,7 @@ std::string QoLMenu::labelFor(int row) const
     case RowControls: return "keyboard controls";
     case RowController: return "controller";
     case RowAccessibility: return "accessibility";
+    case RowTouchLayout: return "touch controls layout";
     case RowChildGore:
         // The sheet is built from the player's browser-game SWF; without it the row says so.
         return std::string("child gore: ") + (qol::childGoreAvailable() ? onOff(qol::childGore()) : "no art");
@@ -101,8 +103,10 @@ std::string QoLMenu::labelFor(int row) const
 OptionsMenuItem* QoLMenu::makeRow(int row)
 {
     return OptionsMenuItem::create(labelFor(row), row, CC_CALLBACK_1(QoLMenu::rowPressed, this),
-                                   row == RowControls || row == RowController || row == RowAccessibility ? OptionsMenuItemAppearanceBlue
-                                                                              : OptionsMenuItemAppearanceDefault);
+                                   row == RowControls || row == RowController || row == RowAccessibility ||
+                                           row == RowTouchLayout
+                                       ? OptionsMenuItemAppearanceBlue
+                                       : OptionsMenuItemAppearanceDefault);
 }
 
 void QoLMenu::addContent()
@@ -128,6 +132,10 @@ void QoLMenu::addContent()
         game->addChild(makeRow(RowFullscreen));
     }
     game->addChild(makeRow(RowTouchControls));  // PAD (PC addition): touch devices too (controllers)
+    if (!qol::desktopBuild())
+    {
+        game->addChild(makeRow(RowTouchLayout));  // mobile: drag/resize/remap touch buttons
+    }
     if (qol::desktopBuild())
     {
         game->addChild(makeRow(RowControls));  // the keyboard bridge is desktop-only
@@ -254,6 +262,12 @@ void QoLMenu::rowPressed(Ref* sender)
     {
         Director::getInstance()->pushScene(
             TransitionFade::create(globals::ui::menuFadeTime, QoLPadMenu::createScene(), Color3B(0, 0, 0)));
+        return;
+    }
+    case RowTouchLayout:
+    {
+        Director::getInstance()->pushScene(
+            TransitionFade::create(globals::ui::menuFadeTime, QoLTouchLayoutMenu::createScene(), Color3B(0, 0, 0)));
         return;
     }
     default:

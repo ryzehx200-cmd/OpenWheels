@@ -12,10 +12,19 @@
 namespace online {
 namespace proto {
 
-// Makes a raw HTTP body usable text: undoes gzip / zlib that the HTTP stack left on, drops a UTF-8
-// BOM and leading whitespace, and turns stray non-UTF-8 bytes (the site sends Latin-1 0xA0 in some
-// level names) into valid UTF-8 so nothing downstream chokes on them.
+// Extracts the lower-cased Content-Encoding token (e.g. "gzip", "deflate", "br") from raw HTTP
+// response headers, or "" if absent.
+std::string extractContentEncoding(const std::string& headers);
+
+// True if `xml` looks like a browser-format level document (<levelXML> or an XML element with
+// <info). Used to validate decrypted downloads and cached <id>.xml files.
+bool looksLevelXml(const std::string& xml);
+
+// Makes a raw HTTP body usable text: undoes gzip / deflate that the HTTP stack left on, drops a
+// UTF-8 BOM and leading whitespace, and turns stray non-UTF-8 bytes (the site sends Latin-1 0xA0
+// in some level names) into valid UTF-8 so nothing downstream chokes on them.
 std::string normalizeReply(const std::string& raw);
+std::string normalizeReply(const std::string& raw, const std::string& contentEncoding);
 
 // "failure:<reason>" or an HTML page (Cloudflare's "Just a moment...", a 4xx/5xx page) instead of
 // data. true = it is an error and `error` says which, with the HTTP status when known (> 0).
@@ -27,10 +36,15 @@ bool classifyReply(const std::string& body, int httpStatus, std::string* error);
 // of what arrived) when it is neither a list nor an error classified above.
 bool parseLevelList(const std::string& rawBody, int httpStatus, std::vector<OnlineLevelInfo>& levels, int* page,
                     int* perPage, std::string* error);
+bool parseLevelList(const std::string& rawBody, int httpStatus, const std::string& contentEncoding,
+                    std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error);
 
 // Blowfish-CBC (key "eatshit" + author id, IV "abcd1234", PKCS#5) over zlib, as the site serves
-// level records. Also accepts a record whose HTTP layer left it gzipped.
+// level records. Also accepts a record whose HTTP layer left it gzipped or deflate-compressed,
+// validates the unpacked XML, and includes HTTP status / size diagnostics on failure.
 bool decryptRecord(const std::string& record, int authorId, std::string& xml, std::string* error);
+bool decryptRecord(const std::string& record, int authorId, int httpStatus, const std::string& contentEncoding,
+                   std::string& xml, std::string* error);
 // The inverse, for tests and tools.
 std::string encryptRecord(const std::string& xml, int authorId);
 

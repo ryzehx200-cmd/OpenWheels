@@ -85,15 +85,20 @@ public:
 
     // Blowfish-CBC (key "eatshit"+authorId, IV "abcd1234", PKCS#5) + zlib -> UTF-8 XML.
     static bool decryptRecord(const std::string& record, int authorId, std::string& xml, std::string* error);
+    static bool decryptRecord(const std::string& record, int authorId, int httpStatus,
+                              const std::string& contentEncoding, std::string& xml, std::string* error);
     // Parses a <lvs> response.
     static bool parseLevelList(const std::string& body, std::vector<OnlineLevelInfo>& levels,
                                int* page, int* perPage, std::string* error);
+    static bool parseLevelList(const std::string& body, int httpStatus, const std::string& contentEncoding,
+                               std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error);
 
 private:
     HWApi();
     struct Pending;
     void post(const std::string& endpoint, const std::string& body,
-              std::function<void(bool ok, const std::string& error, const std::string& response)> done);
+              std::function<void(bool ok, const std::string& error, const std::string& response,
+                                 int httpStatus, const std::string& contentEncoding)> done);
     void pump();
     RequestId nextId();
 

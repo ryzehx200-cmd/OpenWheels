@@ -206,6 +206,21 @@ TEST(record_big_level) {
     CHECK_EQ(out.size(), xml.size());
 }
 
+std::string zlibWrap(const std::string& in, int windowBits = MAX_WBITS) {
+    z_stream zs;
+    std::memset(&zs, 0, sizeof zs);
+    deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, windowBits, 8, Z_DEFAULT_STRATEGY);
+    std::string out(deflateBound(&zs, (uLong)in.size()) + 32, '\0');
+    zs.next_in = (Bytef*)in.data();
+    zs.avail_in = (uInt)in.size();
+    zs.next_out = (Bytef*)&out[0];
+    zs.avail_out = (uInt)out.size();
+    deflate(&zs, Z_FINISH);
+    out.resize(zs.total_out);
+    deflateEnd(&zs);
+    return out;
+}
+
 TEST(search_matching) {
     CHECK(termMatches("Spinning Gears", "spinning gears"));
     CHECK(termMatches("Spinning Gears", "GEARS spinning"));
@@ -213,4 +228,53 @@ TEST(search_matching) {
     CHECK(!termMatches("Spinning Gears", "spinning wheels"));
     CHECK(termMatches("anything", ""));
     CHECK_EQ(proto::splitWords("  a  b\tc ").size(), (size_t)3);
+}
+
+TEST(content_encoding_and_deflate_records) {
+    CHECK_EQ(proto::extractContentEncoding("HTTP/1.1 200 OK\r\nContent-Encoding:  GZip \r\nX: y\r\n"),
+             std::string("gzip"));
+    CHECK_EQ(proto::extractContentEncoding("content-encoding: deflate\nContent-Type: text/xml\n"),
+             std::string("deflate"));
+    CHECK_EQ(proto::extractContentEncoding("HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n"), std::string());
+
+    // Deflate-wrapped (both zlib and raw deflate) level list.
+    const std::string xmlList = list(lv(1, "Deflate Zlib") + lv(2, "Two"));
+    std::vector<OnlineLevelInfo> v;
+    int page = 0, perPage = 0;
+    std::string err;
+    CHECK(parseLevelList(zlibWrap(xmlList, MAX_WBITS), 200, "deflate", v, &page, &perPage, &err));
+    CHECK_EQ(v.size(), (size_t)2);
+    CHECK(parseLevelList(zlibWrap(xmlList, -MAX_WBITS), 200, "deflate", v, &page, &perPage, &err));
+    CHECK_EQ(v.size(), (size_t)2);
+
+    // Unsupported encoding gives a clear message instead of "unreadable level list".
+    CHECK(!parseLevelList("binary", 200, "br", v, &page, &perPage, &err));
+    CHECK_CONTAINS(err, "Content-Encoding");
+    CHECK_CONTAINS(err, "br");
+
+    // Deflate-wrapped (zlib + raw) encrypted record and HTTP status propagation.
+    const std::string levelXml = "<levelXML><info v=\"1.95\" x=\"NaN\" y=\"5100\" c=\"11\"/></levelXML>";
+    const std::string rec = encryptRecord(levelXml, 77);
+    std::string out;
+    CHECK(decryptRecord(zlibWrap(rec, MAX_WBITS), 77, 200, "deflate", out, &err));
+    CHECK_EQ(out, levelXml);
+    CHECK(decryptRecord(zlibWrap(rec, -MAX_WBITS), 77, 200, "deflate", out, &err));
+    CHECK_EQ(out, levelXml);
+    CHECK(!decryptRecord("<!DOCTYPE html><html><title>Just a moment...</title></html>", 77, 403, "", out, &err));
+    CHECK_CONTAINS(err, "bot protection");
+    CHECK_CONTAINS(err, "HTTP 403");
+    CHECK(!decryptRecord(rec.substr(0, rec.size() - 3), 77, 502, "", out, &err));
+    CHECK_CONTAINS(err, "damaged");
+    CHECK_CONTAINS(err, "HTTP 502");
+    CHECK(!decryptRecord(encryptRecord("not xml at all", 77), 77, 200, "", out, &err));
+    CHECK_CONTAINS(err, "not valid level XML");
+    CHECK(!decryptRecord("garbage", 77, 200, "br", out, &err));
+    CHECK_CONTAINS(err, "Content-Encoding");
+
+    // XML validity helper for cache checks.
+    CHECK(proto::looksLevelXml(levelXml));
+    CHECK(proto::looksLevelXml("\xEF\xBB\xBF\n  <?xml version=\"1.0\"?><levelXML><info/></levelXML>"));
+    CHECK(!proto::looksLevelXml(""));
+    CHECK(!proto::looksLevelXml("truncated garbage"));
+    CHECK(!proto::looksLevelXml("<!DOCTYPE html><html><body>oops</body></html>"));
 }

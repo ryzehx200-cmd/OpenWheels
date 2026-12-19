@@ -10,6 +10,6 @@ mkdir -p "$out"
 g++ -std=c++14 -O1 -Wall -Wno-deprecated-declarations \
     -I src -I tests/vendor \
     tests/unit/*.cpp tests/vendor/tinyxml2/tinyxml2.cpp \
-    src/online/Protocol.cpp src/qol/VersionCompare.cpp \
+    src/online/Protocol.cpp src/qol/VersionCompare.cpp src/qol/TouchLayoutCore.cpp \
     -lz -lcrypto -o "$out/unit"
 "$out/unit" "$@"

@@ -11,6 +11,7 @@
 #include "qol/CameraSwitch.h"      // QOL (PC addition)
 #include "qol/KeyBindings.h"       // QOL (PC addition)
 #include "qol/QoL.h"               // QOL (PC addition)
+#include "qol/TouchLayout.h"       // mobile touch layout customization
 
 USING_NS_CC;
 
@@ -211,57 +212,53 @@ void GameplayControls::addControls(ControlsType type)
             "controls_gameplay_btn_grab.png", GameplayControlsStateGrab, _userScale);
         grabBtn->setAdjustedScale(1.0f);
         Size grabSize = grabBtn->getContentSize();
-        grabBtn->setPosition(
-            Vec2(origin.x + visibleSize.width - grabSize.width * 0.5f - _sideMargin,
-                 origin.y + _bottomMargin + grabSize.height * 0.5f));
-        grabBtn->setHitArea(Rect(Rect::ZERO));
-        grabBtn->nudgeBounds(60.0f, 180.0f, 120.0f, 36.0f);
+        Vec2 grabDefault(origin.x + visibleSize.width - grabSize.width * 0.5f - _sideMargin,
+                         origin.y + _bottomMargin + grabSize.height * 0.5f);
+        Vec2 grabActual;
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Grab, grabBtn, grabDefault,
+                                    60.0f, 180.0f, 120.0f, 36.0f, &grabActual);
         addChild(grabBtn);
         _buttons.push_back(grabBtn);
 
         GameplayBtn* supermanBtn = GameplayBtn::createWithSpriteFrameName(
             "controls_gameplay_btn_superman.png", GameplayControlsStateSuperman, _userScale);
         supermanBtn->setAdjustedScale(1.0f);
-        supermanBtn->setPosition(Vec2(origin.x + _dpadCenterX,
-                                      origin.y + _dpadCenterY + _dpadArmLength));
-        supermanBtn->setHitArea(Rect(Rect::ZERO));
-        supermanBtn->nudgeBounds(90.0f, 18.0f, 6.0f, 18.0f);
+        Vec2 supermanDefault(origin.x + _dpadCenterX, origin.y + _dpadCenterY + _dpadArmLength);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Superman, supermanBtn, supermanDefault,
+                                    90.0f, 18.0f, 6.0f, 18.0f);
         addChild(supermanBtn);
         _buttons.push_back(supermanBtn);
 
         GameplayBtn* tuckBtn = GameplayBtn::createWithSpriteFrameName(
             "controls_gameplay_btn_tuck.png", GameplayControlsStateTuck, _userScale);
         tuckBtn->setAdjustedScale(1.0f);
-        tuckBtn->setPosition(Vec2(origin.x + _dpadCenterX,
-                                  origin.y + _dpadCenterY - _dpadArmLength));
-        tuckBtn->setHitArea(Rect(Rect::ZERO));
-        tuckBtn->nudgeBounds(6.0f, 18.0f, 90.0f, 18.0f);
+        Vec2 tuckDefault(origin.x + _dpadCenterX, origin.y + _dpadCenterY - _dpadArmLength);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Tuck, tuckBtn, tuckDefault,
+                                    6.0f, 18.0f, 90.0f, 18.0f);
         addChild(tuckBtn);
         _buttons.push_back(tuckBtn);
 
         GameplayBtn* archBtn = GameplayBtn::createWithSpriteFrameName(
             "controls_gameplay_btn_arch.png", GameplayControlsStateArch, _userScale);
         archBtn->setAdjustedScale(1.0f);
-        archBtn->setPosition(Vec2(origin.x + _dpadCenterX - _dpadArmLength,
-                                  origin.y + _dpadCenterY));
-        archBtn->setHitArea(Rect(Rect::ZERO));
-        archBtn->nudgeBounds(18.0f, 6.0f, 18.0f, 90.0f);
+        Vec2 archDefault(origin.x + _dpadCenterX - _dpadArmLength, origin.y + _dpadCenterY);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Arch, archBtn, archDefault,
+                                    18.0f, 6.0f, 18.0f, 90.0f);
         addChild(archBtn);
         _buttons.push_back(archBtn);
 
         GameplayBtn* pushupBtn = GameplayBtn::createWithSpriteFrameName(
             "controls_gameplay_btn_pushup.png", GameplayControlsStatePushup, _userScale);
         pushupBtn->setAdjustedScale(1.0f);
-        pushupBtn->setPosition(Vec2(origin.x + _dpadCenterX + _dpadArmLength,
-                                    origin.y + _dpadCenterY));
-        pushupBtn->setHitArea(Rect(Rect::ZERO));
-        pushupBtn->nudgeBounds(18.0f, 90.0f, 18.0f, 6.0f);
+        Vec2 pushupDefault(origin.x + _dpadCenterX + _dpadArmLength, origin.y + _dpadCenterY);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Pushup, pushupBtn, pushupDefault,
+                                    18.0f, 90.0f, 18.0f, 6.0f);
         addChild(pushupBtn);
         _buttons.push_back(pushupBtn);
         // RESTORED (PC addition): extra buttons of the restored characters' control sets.
         for (GameplayBtn* btn : restored::extraControls(
                  Settings::getInstance()->getSelectedCharacterControlType(), true, _userScale,
-                 Vec2::ZERO, Vec2::ZERO, 0.0f, grabBtn->getPosition(), grabSize.height,
+                 Vec2::ZERO, Vec2::ZERO, 0.0f, grabActual, grabSize.height,
                  _specialButtonSpacing))
         {
             addChild(btn);
@@ -270,7 +267,7 @@ void GameplayControls::addControls(ControlsType type)
         // ONLINE (PC addition): a rider of a browser user vehicle uses this layout.
         if (online::flashLevel())
         {
-            onlineAddUserVehicleButtons(grabBtn->getPosition(), grabSize);
+            onlineAddUserVehicleButtons(grabActual, grabSize);
         }
 
         if (_drawBounds)
@@ -342,9 +339,9 @@ void GameplayControls::addControls(ControlsType type)
         Size forwardSize = forwardBtn->getContentSize();
         _forwardPos.x = origin.x + visibleSize.width - _sideMargin - forwardSize.width * 0.5f;
         _forwardPos.y = origin.y + _bottomMargin + forwardSize.height * 0.5f;
-        forwardBtn->setPosition(_forwardPos);
-        forwardBtn->setHitArea(Rect(Rect::ZERO));
-        forwardBtn->nudgeBounds(60.0f, 180.0f, 120.0f, 36.0f);
+        const Vec2 forwardDefault = _forwardPos;
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Forward, forwardBtn, forwardDefault,
+                                    60.0f, 180.0f, 120.0f, 36.0f, &_forwardPos);
         addChild(forwardBtn);
         _buttons.push_back(forwardBtn);
 
@@ -353,12 +350,11 @@ void GameplayControls::addControls(ControlsType type)
             "controls_gameplay_btn_move.png", GameplayControlsStateBackward, _userScale);
         backwardBtn->setAdjustedScale(1.0f);
         Size backwardSize = backwardBtn->getContentSize();
-        _backwardPos.x = _forwardPos.x - forwardSize.width * 0.5f - _buttonSpacing -
+        _backwardPos.x = forwardDefault.x - forwardSize.width * 0.5f - _buttonSpacing -
                          backwardSize.width * 0.5f;
         _backwardPos.y = origin.y + _bottomMargin + backwardSize.height * 0.5f;
-        backwardBtn->setPosition(_backwardPos);
-        backwardBtn->setHitArea(Rect(Rect::ZERO));
-        backwardBtn->nudgeBounds(60.0f, 36.0f, 120.0f, 180.0f);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Backward, backwardBtn, _backwardPos,
+                                    60.0f, 36.0f, 120.0f, 180.0f, &_backwardPos);
         backwardBtn->setFlippedX(true);
         addChild(backwardBtn);
         _buttons.push_back(backwardBtn);
@@ -368,11 +364,10 @@ void GameplayControls::addControls(ControlsType type)
             "controls_gameplay_btn_lean.png", GameplayControlsStateLeanBackward, _userScale);
         leanBackwardBtn->setAdjustedScale(1.0f);
         Size leanBackwardSize = leanBackwardBtn->getContentSize();
-        _leanBackwardPos = Vec2(origin.x + _sideMargin + leanBackwardSize.width * 0.5f,
-                                origin.y + _bottomMargin + leanBackwardSize.height * 0.5f);
-        leanBackwardBtn->setPosition(_leanBackwardPos);
-        leanBackwardBtn->setHitArea(Rect(Rect::ZERO));
-        leanBackwardBtn->nudgeBounds(60.0f, 36.0f, 120.0f, 180.0f);
+        const Vec2 leanBackwardDefault = Vec2(origin.x + _sideMargin + leanBackwardSize.width * 0.5f,
+                                              origin.y + _bottomMargin + leanBackwardSize.height * 0.5f);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::LeanBackward, leanBackwardBtn, leanBackwardDefault,
+                                    60.0f, 36.0f, 120.0f, 180.0f, &_leanBackwardPos);
         leanBackwardBtn->setFlippedX(true);
         addChild(leanBackwardBtn);
         _buttons.push_back(leanBackwardBtn);
@@ -382,12 +377,11 @@ void GameplayControls::addControls(ControlsType type)
             "controls_gameplay_btn_lean.png", GameplayControlsStateLeanForward, _userScale);
         leanForwardBtn->setAdjustedScale(1.0f);
         Size leanForwardSize = leanForwardBtn->getContentSize();
-        _leanForwardPos.x = _leanBackwardPos.x + leanBackwardSize.width * 0.5f + _buttonSpacing +
+        _leanForwardPos.x = leanBackwardDefault.x + leanBackwardSize.width * 0.5f + _buttonSpacing +
                             leanForwardSize.width * 0.5f;
         _leanForwardPos.y = origin.y + _bottomMargin + leanForwardSize.height * 0.5f;
-        leanForwardBtn->setPosition(_leanForwardPos);
-        leanForwardBtn->setHitArea(Rect(Rect::ZERO));
-        leanForwardBtn->nudgeBounds(60.0f, 180.0f, 120.0f, 36.0f);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::LeanForward, leanForwardBtn, _leanForwardPos,
+                                    60.0f, 180.0f, 120.0f, 36.0f, &_leanForwardPos);
         addChild(leanForwardBtn);
         _buttons.push_back(leanForwardBtn);
 
@@ -436,19 +430,18 @@ void GameplayControls::addControls(ControlsType type)
         if (specialOnLeft)
         {
             _specialPos.x = origin.x + _sideMargin + specialSize.width * 0.5f;
-            _specialPos.y = _leanBackwardPos.y + leanForwardSize.height * 0.5f +
+            _specialPos.y = leanBackwardDefault.y + leanForwardSize.height * 0.5f +
                             _specialButtonSpacing + specialSize.height * 0.5f;
         }
         else
         {
             _specialPos.x =
                 origin.x + visibleSize.width - _sideMargin + specialSize.width * -0.5f;
-            _specialPos.y = _forwardPos.y + leanForwardSize.height * 0.5f + _specialButtonSpacing +
+            _specialPos.y = forwardDefault.y + leanForwardSize.height * 0.5f + _specialButtonSpacing +
                             specialSize.height * 0.5f;
         }
-        _specialBtn->setPosition(_specialPos);
-        _specialBtn->setHitArea(Rect(Rect::ZERO));
-        _specialBtn->nudgeBounds(240.0f, 156.0f, 36.0f, 156.0f);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Special, _specialBtn, _specialPos,
+                                    240.0f, 156.0f, 36.0f, 156.0f, &_specialPos);
         addChild(_specialBtn);
         _buttons.push_back(_specialBtn);
 
@@ -461,9 +454,8 @@ void GameplayControls::addControls(ControlsType type)
         Size ejectSize = _ejectBtn->getContentSize();
         _ejectPos = Vec2(origin.x + visibleSize.width - _sideMargin + ejectSize.width * -0.5f,
                          origin.y + visibleSize.height - _topMargin + ejectSize.height * -0.5f);
-        _ejectBtn->setPosition(_ejectPos);
-        _ejectBtn->setHitArea(Rect(Rect::ZERO));
-        _ejectBtn->nudgeBounds(180.0f, 180.0f, 96.0f, 96.0f);
+        qol::applyTouchButtonLayout(qol::TouchButtonId::Eject, _ejectBtn, _ejectPos,
+                                    180.0f, 180.0f, 96.0f, 96.0f, &_ejectPos);
         addChild(_ejectBtn);
         _buttons.push_back(_ejectBtn);
         // RESTORED (PC addition): extra buttons of the restored characters' control sets.
@@ -582,17 +574,19 @@ void GameplayControls::addPauseBtn()
                                                        Rect(), 0, _userScale);
     _pauseBtn->setAdjustedScale(1.0f);
     _pauseBtn->setTag(ControlsLayerActionPause);
-    Size pauseSize = _pauseBtn->getContentSize();  // unused
-    _pauseBtn->nudgeBounds(14.0f, 14.0f, 14.0f, 14.0f);
+    const Vec2 defaultPausePos = _pauseBtnPos;
+    const Size pauseSize = _pauseBtn->getContentSize();
+    const float defaultPauseScale = _pauseBtn->getScale();
+    qol::applyTouchButtonLayout(qol::TouchButtonId::Pause, _pauseBtn, defaultPausePos,
+                                14.0f, 14.0f, 14.0f, 14.0f, &_pauseBtnPos);
     addChild(_pauseBtn);
 
     if (!_timerBg)
     {
-        Size size = _pauseBtn->getContentSize();
-        float scale = _pauseBtn->getScale();
+        // Keep the timer anchored at top-centre based on the default pause button position/scale.
         _timerBg = Sprite::createWithSpriteFrameName("controls_timer_bg.png");
         _timerBgPos.x = origin.x + visibleSize.width * 0.5f;
-        _timerBgPos.y = _pauseBtnPos.y + size.height * 0.5f * scale -
+        _timerBgPos.y = defaultPausePos.y + pauseSize.height * 0.5f * defaultPauseScale -
                         _timerBg->getContentSize().height * 0.5f;
         _timerBg->setPosition(_timerBgPos);
         addChild(_timerBg);
@@ -617,8 +611,8 @@ void GameplayControls::addResetBtn()
     Size size = _resetBtn->getContentSize();
     _resetBtnPos.x = origin.x + visibleSize.width * 0.5f;
     _resetBtnPos.y = origin.y + _bottomMargin + size.height * 0.5f;
-    _resetBtn->setPosition(_resetBtnPos);
-    _resetBtn->nudgeBounds(14.0f, 14.0f, 14.0f, 14.0f);
+    qol::applyTouchButtonLayout(qol::TouchButtonId::Reset, _resetBtn, _resetBtnPos,
+                                14.0f, 14.0f, 14.0f, 14.0f, &_resetBtnPos);
     addChild(_resetBtn);
     // QOL (PC addition): desktop builds show the restart key above the button (scales with it);
     // PAD (PC addition): so does any build with a game controller connected (its button).
