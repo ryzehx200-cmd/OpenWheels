@@ -278,3 +278,61 @@ TEST(content_encoding_and_deflate_records) {
     CHECK(!proto::looksLevelXml("truncated garbage"));
     CHECK(!proto::looksLevelXml("<!DOCTYPE html><html><body>oops</body></html>"));
 }
+
+TEST(empty_edge_response_detection_and_errors) {
+    // Exact Cloudflare 0-byte 200 signature observed live from totaljerkface.com (libcurl style).
+    const std::string cfDropCurl =
+        "HTTP/2 200 \r\n"
+        "content-type: text/plain\r\n"
+        "content-length: 0\r\n"
+        "vary: accept-encoding\r\n"
+        "server: cloudflare\r\n"
+        "cf-ray: a6c555c21c74baef-DEL\r\n";
+    CHECK(proto::isEmptyEdgeResponse(200, "", cfDropCurl));
+
+    // Same response formatted by Android's Cocos2dxHttpURLConnection (no space after colon).
+    const std::string cfDropAndroid =
+        "HTTP/1.1 200 OK\n"
+        "content-type:text/plain\n"
+        "content-length:0\n"
+        "server:cloudflare\n"
+        "cf-ray:a6c555c21c74baef-DEL\n";
+    CHECK(proto::isEmptyEdgeResponse(200, "", cfDropAndroid));
+
+    // Genuine origin response carries access-control-allow-origin / cf-cache-status.
+    const std::string originEmpty =
+        "HTTP/2 200 \r\n"
+        "content-type: text/xml;charset=ISO-8859-1\r\n"
+        "content-length: 0\r\n"
+        "cf-cache-status: DYNAMIC\r\n"
+        "access-control-allow-origin: https://totaljerkface.com\r\n"
+        "server: cloudflare\r\n";
+    CHECK(!proto::isEmptyEdgeResponse(200, "", originEmpty));
+
+    // Mock server / non-empty / non-200 responses are not treated as edge drops.
+    CHECK(!proto::isEmptyEdgeResponse(200, "", "Server: mock_tjf/1\r\nContent-Type: text/plain\r\n"));
+    CHECK(!proto::isEmptyEdgeResponse(200, "<lvs/>", cfDropCurl));
+    CHECK(!proto::isEmptyEdgeResponse(403, "", cfDropCurl));
+
+    // parseLevelList with allowEmpty=false rejects 0-byte 200 with a clear error message.
+    std::vector<OnlineLevelInfo> v;
+    int page = 0, perPage = 0;
+    std::string err;
+    CHECK(!parseLevelList("", 200, "", false, v, &page, &perPage, &err));
+    CHECK_CONTAINS(err, "empty response");
+    CHECK_CONTAINS(err, "HTTP 200");
+    CHECK_CONTAINS(err, "0 bytes");
+    CHECK_CONTAINS(err, "rate-limiting");
+
+    // parseLevelList with allowEmpty=true still allows empty search responses.
+    CHECK(parseLevelList("", 200, "", true, v, &page, &perPage, &err));
+    CHECK(v.empty());
+
+    // decryptRecord reports an empty HTTP 200 clearly instead of "damaged".
+    std::string out;
+    CHECK(!decryptRecord("", 123, 200, "", out, &err));
+    CHECK_CONTAINS(err, "empty response");
+    CHECK_CONTAINS(err, "HTTP 200");
+    CHECK_CONTAINS(err, "0 bytes");
+    CHECK_CONTAINS(err, "rate-limiting");
+}

@@ -66,7 +66,7 @@ std::string& userAgentHeader() {
 void rotateUserAgent() { userAgentHeader() = "User-Agent: " + makeUserAgent(); }
 
 int g_lastStatus = 0;  // HTTP status of the latest response (for error messages)
-const double kMinSpacingSeconds = 1.0;  // one request at a time, at most one per second
+const double kMinSpacingSeconds = 1.5;  // one request at a time; avoid Cloudflare/origin 0-byte throttling
 
 double now() {
     using namespace std::chrono;
@@ -158,13 +158,15 @@ void sortLevels(std::vector<OnlineLevelInfo>& v, SortBy s) {
 }  // namespace
 
 struct HWApi::Pending {
+    RequestId id = 0;
     std::string endpoint;
     std::string body;
     std::function<void(bool, const std::string&, const std::string&, int, const std::string&)> done;
     // ONLINE (PC addition): raw requests (account / replay modules)
     bool get = false;
     RawCallback raw;
-    int retries = 0;  // 403 challenge retries, each with a fresh User-Agent
+    int retries = 0;       // 403 challenge retries, each with a fresh User-Agent
+    int emptyRetries = 0;  // transient Cloudflare/origin HTTP 200 0-byte retries with backoff
 };
 
 // ONLINE (PC addition)
@@ -185,11 +187,12 @@ bool HWApi::isServerError(const std::string& body, std::string* error) { return 
 RequestId HWApi::request(const std::string& endpoint, const std::string& body, bool get, RawCallback callback) {
     const RequestId id = nextId();
     auto* p = new Pending();
+    p->id = id;
     p->endpoint = endpoint;
     p->body = body;
     p->get = get;
     p->raw = [this, id, callback](const RawResponse& r) {
-        if (std::find(_cancelled.begin(), _cancelled.end(), id) != _cancelled.end()) return;
+        if (isCancelled(id)) return;
         callback(r);
     };
     _queue.push_back(p);
@@ -212,17 +215,46 @@ HWApi::HWApi() {
 
 RequestId HWApi::nextId() { return _nextId++; }
 
+bool HWApi::isCancelled(RequestId id) const {
+    return id != 0 && std::find(_cancelled.begin(), _cancelled.end(), id) != _cancelled.end();
+}
+
 void HWApi::cancel(RequestId id) {
-    if (id) _cancelled.push_back(id);
+    if (!id) return;
+    if (!isCancelled(id)) _cancelled.push_back(id);
+    // Remove queued requests immediately so cancelled category switches and stale replay dwells
+    // never stall or rate-limit the active request.
+    auto it = _queue.begin();
+    while (it != _queue.end()) {
+        if ((*it)->id == id) {
+            Pending* p = *it;
+            std::fill(p->body.begin(), p->body.end(), '\0');
+            p->body.clear();
+            delete p;
+            it = _queue.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void HWApi::cancelAll() {
-    for (RequestId id = 1; id < _nextId; ++id) _cancelled.push_back(id);
+    for (RequestId id = 1; id < _nextId; ++id) {
+        if (!isCancelled(id)) _cancelled.push_back(id);
+    }
+    for (Pending* p : _queue) {
+        std::fill(p->body.begin(), p->body.end(), '\0');
+        p->body.clear();
+        delete p;
+    }
+    _queue.clear();
 }
 
-void HWApi::post(const std::string& endpoint, const std::string& body,
+void HWApi::post(RequestId id, const std::string& endpoint, const std::string& body,
                  std::function<void(bool, const std::string&, const std::string&, int, const std::string&)> done) {
+    if (isCancelled(id)) return;
     auto* p = new Pending();
+    p->id = id;
     p->endpoint = endpoint;
     p->body = body;
     p->done = std::move(done);
@@ -232,7 +264,7 @@ void HWApi::post(const std::string& endpoint, const std::string& body,
 
 void HWApi::pump() {
     if (_busy || _queue.empty()) return;
-    const double wait = kMinSpacingSeconds - (now() - _lastRequestTime);
+    const double wait = _nextAllowedTime - now();
     if (wait > 0) {
         Director::getInstance()->getScheduler()->schedule([this](float) { pump(); }, this, 0.0f, 0,
                                                           (float)wait, false, "hwapi_pump");
@@ -270,7 +302,9 @@ void HWApi::pump() {
     // Keep the body for a possible 403 challenge retry; it is wiped when the request finishes.
     request->setResponseCallback([this, p](network::HttpClient*, network::HttpResponse* response) {
         _busy = false;
-        _lastRequestTime = now();
+        const double finishedAt = now();
+        _lastRequestTime = finishedAt;
+        _nextAllowedTime = std::max(_nextAllowedTime, finishedAt + kMinSpacingSeconds);
         RawResponse r;
         if (response && response->getResponseData())
             r.body.assign(response->getResponseData()->begin(), response->getResponseData()->end());
@@ -287,6 +321,13 @@ void HWApi::pump() {
             else if (response)
                 r.error += " (HTTP " + std::to_string(response->getResponseCode()) + ")";
         }
+        if (isCancelled(p->id)) {
+            std::fill(p->body.begin(), p->body.end(), '\0');
+            p->body.clear();
+            delete p;
+            pump();
+            return;
+        }
         // Cloudflare started challenging a previously good UA mid-session (or the random UA
         // picked at launch is on its deny list). Rotate and retry a couple of times before
         // giving up; the body is still intact for the retry.
@@ -297,6 +338,18 @@ void HWApi::pump() {
         if (challenge && p->retries < 2) {
             ++p->retries;
             rotateUserAgent();
+            _queue.insert(_queue.begin(), p);
+            pump();
+            return;
+        }
+        // totaljerkface.com / Cloudflare intermittently drops requests with HTTP 200,
+        // Content-Type: text/plain, Content-Length: 0 (no origin headers). Back off and retry.
+        if (!p->raw && proto::isEmptyEdgeResponse((int)r.status, r.body, r.headers) && p->emptyRetries < 2) {
+            ++p->emptyRetries;
+            if (p->emptyRetries >= 2) rotateUserAgent();
+            const double backoff = p->emptyRetries == 1 ? 2.5 : 5.0;
+            _nextAllowedTime = std::max(_nextAllowedTime, finishedAt + backoff);
+            log("HWApi: empty HTTP 200 from %s (retry %d/2 in %.1fs)", p->endpoint.c_str(), p->emptyRetries, backoff);
             _queue.insert(_queue.begin(), p);
             pump();
             return;
@@ -326,7 +379,13 @@ bool HWApi::parseLevelList(const std::string& body, std::vector<OnlineLevelInfo>
 
 bool HWApi::parseLevelList(const std::string& body, int httpStatus, const std::string& contentEncoding,
                            std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error) {
-    return proto::parseLevelList(body, httpStatus, contentEncoding, levels, page, perPage, error);
+    return proto::parseLevelList(body, httpStatus, contentEncoding, true, levels, page, perPage, error);
+}
+
+bool HWApi::parseLevelList(const std::string& body, int httpStatus, const std::string& contentEncoding,
+                           bool allowEmpty, std::vector<OnlineLevelInfo>& levels, int* page, int* perPage,
+                           std::string* error) {
+    return proto::parseLevelList(body, httpStatus, contentEncoding, allowEmpty, levels, page, perPage, error);
 }
 
 bool HWApi::decryptRecord(const std::string& record, int authorId, std::string& xml, std::string* error) {
@@ -378,28 +437,32 @@ RequestId HWApi::listLevels(const LevelQuery& query, ListCallback callback) {
                      {"sterm", query.term}, {"page", page}, {"sortby", sortName(query.sortBy)},
                      {"uploaded", uploadedName(query.uploaded)}});
     }
-    post("get_level.hw", body, [this, deliver, query, page](bool ok, const std::string& err, const std::string& data,
-                                                             int status, const std::string& encoding) {
+    // Only searches may legitimately come back as a zero-byte 200; get_all (any period) sends <lvs/>
+    // when empty, so a 0-byte 200 after retries means the request was dropped/rate-limited.
+    const bool allowEmpty = (query.searchBy != SearchBy::None && !query.term.empty());
+    post(id, "get_level.hw", body, [this, id, deliver, query, page, allowEmpty](bool ok, const std::string& err,
+                                                                                 const std::string& data, int status,
+                                                                                 const std::string& encoding) {
         std::vector<OnlineLevelInfo> levels;
         int pg = 1, pp = 0;
         std::string perr = err;
-        if (ok) ok = parseLevelList(data, status, encoding, levels, &pg, &pp, &perr);
+        if (ok) ok = parseLevelList(data, status, encoding, allowEmpty, levels, &pg, &pp, &perr);
         // The site answers multi-word searches ("Spinning Gears") with nothing at all: search for the
         // longest word instead and keep the levels that contain every word.
         const std::vector<std::string> ws = proto::splitWords(query.term);
-        if (ok && levels.empty() && ws.size() > 1 && query.searchBy != SearchBy::None) {
+        if (ok && levels.empty() && ws.size() > 1 && query.searchBy != SearchBy::None && !isCancelled(id)) {
             std::string longest = ws[0];
             for (const std::string& w : ws)
                 if (w.size() > longest.size()) longest = w;
             const std::string retry = form({{"action", query.searchBy == SearchBy::Name ? "search_by_name" : "search_by_user"},
                                             {"sterm", longest}, {"page", page}, {"sortby", sortName(query.sortBy)},
                                             {"uploaded", uploadedName(query.uploaded)}});
-            post("get_level.hw", retry, [deliver, query](bool ok2, const std::string& err2, const std::string& data2,
-                                                         int status2, const std::string& encoding2) {
+            post(id, "get_level.hw", retry, [deliver, query](bool ok2, const std::string& err2, const std::string& data2,
+                                                             int status2, const std::string& encoding2) {
                 std::vector<OnlineLevelInfo> all, hits;
                 int pg2 = 1, pp2 = 0;
                 std::string perr2 = err2;
-                if (ok2) ok2 = parseLevelList(data2, status2, encoding2, all, &pg2, &pp2, &perr2);
+                if (ok2) ok2 = parseLevelList(data2, status2, encoding2, true, all, &pg2, &pp2, &perr2);
                 for (auto& l : all)
                     if (matches(l, query)) hits.push_back(l);
                 deliver(ok2, perr2, hits, pg2, pp2);
@@ -422,13 +485,13 @@ RequestId HWApi::listFeatured(ListCallback callback) {
         LevelQuery q;
         return listLevels(q, callback);
     }
-    post("get_level.hw", form({{"action", "get_featured"}}),
+    post(id, "get_level.hw", form({{"action", "get_featured"}}),
          [deliver](bool ok, const std::string& err, const std::string& data, int status,
                    const std::string& encoding) {
              std::vector<OnlineLevelInfo> levels;
              int pg = 1, pp = 0;
              std::string perr = err;
-             if (ok) ok = parseLevelList(data, status, encoding, levels, &pg, &pp, &perr);
+             if (ok) ok = parseLevelList(data, status, encoding, false, levels, &pg, &pp, &perr);
              deliver(ok, perr, levels, pg, pp);
          });
     return id;
@@ -444,7 +507,7 @@ RequestId HWApi::getLevelInfo(int levelId, InfoCallback callback) {
                                      const std::string& encoding) {
         std::vector<OnlineLevelInfo> levels;
         std::string perr = err;
-        if (ok) ok = parseLevelList(data, status, encoding, levels, nullptr, nullptr, &perr);
+        if (ok) ok = parseLevelList(data, status, encoding, false, levels, nullptr, nullptr, &perr);
         if (ok && levels.empty()) {
             ok = false;
             perr = "level " + std::to_string(levelId) + " not found";
@@ -458,7 +521,7 @@ RequestId HWApi::getLevelInfo(int levelId, InfoCallback callback) {
             [handle, data]() { handle(!data.empty(), "not in fixtures", data, 200, std::string()); });
         return id;
     }
-    post("get_level.hw", form({{"level_id", std::to_string(levelId)}, {"action", "get_level"}}), handle);
+    post(id, "get_level.hw", form({{"level_id", std::to_string(levelId)}, {"action", "get_level"}}), handle);
     return id;
 }
 
@@ -519,7 +582,7 @@ RequestId HWApi::downloadLevel(const OnlineLevelInfo& level, bool countPlay, Lev
             [handle, data]() { handle(!data.empty(), "not in fixtures", data, 200, std::string()); });
         return id;
     }
-    post("get_level.hw",
+    post(id, "get_level.hw",
          form({{"level_id", std::to_string(level.id)}, {"action", "get_record"}, {"ip_tracking", ipTracking(countPlay)}}),
          handle);
     return id;

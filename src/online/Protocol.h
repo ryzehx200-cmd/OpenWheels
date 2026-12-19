@@ -16,6 +16,11 @@ namespace proto {
 // response headers, or "" if absent.
 std::string extractContentEncoding(const std::string& headers);
 
+// True when the edge/proxy (Cloudflare) returned an empty HTTP 200 response that looks dropped or
+// rate-limited (no origin headers such as Access-Control-Allow-Origin or cf-cache-status). Handles
+// both "Header: value" (libcurl) and "Header:value" (Android HttpURLConnection) formatting.
+bool isEmptyEdgeResponse(int httpStatus, const std::string& body, const std::string& headers);
+
 // True if `xml` looks like a browser-format level document (<levelXML> or an XML element with
 // <info). Used to validate decrypted downloads and cached <id>.xml files.
 bool looksLevelXml(const std::string& xml);
@@ -31,13 +36,18 @@ std::string normalizeReply(const std::string& raw, const std::string& contentEnc
 bool classifyReply(const std::string& body, int httpStatus, std::string* error);
 
 // A <lvs><lv .../>...</lvs> reply. Tolerant: stray bytes, bare '&' and control characters are
-// repaired, and as a last resort the <lv> tags are read one by one. An empty body is an empty list
-// (the site answers some multi-word searches that way). false + `error` (with a short description
-// of what arrived) when it is neither a list nor an error classified above.
+// repaired, and as a last resort the <lv> tags are read one by one. When `allowEmpty` is true
+// (default), an empty body is treated as an empty list (multi-word searches can return 0 bytes);
+// when false (e.g. get_all Anytime, get_featured, get_level), an empty 200 is reported as an error.
+// false + `error` (with a short description of what arrived) when it is neither a valid list nor
+// an error classified above.
 bool parseLevelList(const std::string& rawBody, int httpStatus, std::vector<OnlineLevelInfo>& levels, int* page,
                     int* perPage, std::string* error);
 bool parseLevelList(const std::string& rawBody, int httpStatus, const std::string& contentEncoding,
                     std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error);
+bool parseLevelList(const std::string& rawBody, int httpStatus, const std::string& contentEncoding,
+                    bool allowEmpty, std::vector<OnlineLevelInfo>& levels, int* page, int* perPage,
+                    std::string* error);
 
 // Blowfish-CBC (key "eatshit" + author id, IV "abcd1234", PKCS#5) over zlib, as the site serves
 // level records. Also accepts a record whose HTTP layer left it gzipped or deflate-compressed,

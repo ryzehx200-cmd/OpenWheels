@@ -274,9 +274,8 @@ std::string snippet(const std::string& body) {
     return s;
 }
 
-}  // namespace
-
-std::string extractContentEncoding(const std::string& headers) {
+std::string extractHeader(const std::string& headers, const char* headerName) {
+    const std::string want = lowerAscii(headerName);
     size_t pos = 0;
     while (pos < headers.size()) {
         size_t end = headers.find('\n', pos);
@@ -286,7 +285,7 @@ std::string extractContentEncoding(const std::string& headers) {
         const size_t colon = line.find(':');
         if (colon != std::string::npos) {
             const std::string name = lowerAscii(line.substr(0, colon));
-            if (name == "content-encoding") {
+            if (name == want) {
                 std::string val = line.substr(colon + 1);
                 const size_t a = val.find_first_not_of(" \t");
                 if (a == std::string::npos) return std::string();
@@ -297,6 +296,29 @@ std::string extractContentEncoding(const std::string& headers) {
         pos = end + 1;
     }
     return std::string();
+}
+
+std::string emptyResponseError(int httpStatus) {
+    const std::string status = httpStatus > 0 ? "HTTP " + std::to_string(httpStatus) + ", " : std::string();
+    return "totaljerkface.com returned an empty response (" + status +
+           "0 bytes). The server may be rate-limiting requests; wait a moment and try again.";
+}
+
+}  // namespace
+
+std::string extractContentEncoding(const std::string& headers) {
+    return extractHeader(headers, "content-encoding");
+}
+
+bool isEmptyEdgeResponse(int httpStatus, const std::string& body, const std::string& headers) {
+    if (httpStatus != 200 || !body.empty()) return false;
+    // A genuine origin response (even an empty <lvs/>) carries Access-Control-Allow-Origin and/or
+    // cf-cache-status; edge-dropped 0-byte 200s from Cloudflare lack both.
+    if (!extractHeader(headers, "access-control-allow-origin").empty()) return false;
+    if (!extractHeader(headers, "cf-cache-status").empty()) return false;
+    const std::string server = extractHeader(headers, "server");
+    const std::string cfRay = extractHeader(headers, "cf-ray");
+    return server.find("cloudflare") != std::string::npos || !cfRay.empty();
 }
 
 bool looksLevelXml(const std::string& xml) {
@@ -345,11 +367,17 @@ bool classifyReply(const std::string& body, int httpStatus, std::string* error) 
 
 bool parseLevelList(const std::string& rawBody, int httpStatus, std::vector<OnlineLevelInfo>& levels, int* page,
                     int* perPage, std::string* error) {
-    return parseLevelList(rawBody, httpStatus, std::string(), levels, page, perPage, error);
+    return parseLevelList(rawBody, httpStatus, std::string(), true, levels, page, perPage, error);
 }
 
 bool parseLevelList(const std::string& rawBody, int httpStatus, const std::string& contentEncoding,
                     std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error) {
+    return parseLevelList(rawBody, httpStatus, contentEncoding, true, levels, page, perPage, error);
+}
+
+bool parseLevelList(const std::string& rawBody, int httpStatus, const std::string& contentEncoding,
+                    bool allowEmpty, std::vector<OnlineLevelInfo>& levels, int* page, int* perPage,
+                    std::string* error) {
     levels.clear();
     std::string decoded;
     std::string decErr;
@@ -362,7 +390,12 @@ bool parseLevelList(const std::string& rawBody, int httpStatus, const std::strin
     }
     const std::string body = normalizeReply(decoded, std::string());
     if (classifyReply(body, httpStatus, error)) return false;
-    if (body.empty()) {  // some multi-word searches come back as a zero-byte 200
+    if (body.empty()) {
+        if (!allowEmpty) {
+            if (error) *error = emptyResponseError(httpStatus);
+            return false;
+        }
+        // Some multi-word searches come back as a zero-byte 200.
         if (page) *page = 1;
         if (perPage) *perPage = 0;
         return true;
@@ -398,7 +431,11 @@ bool decryptRecord(const std::string& rawRecord, int authorId, int httpStatus, c
         if (error) *error = err;
         return false;
     }
-    if (record.empty() || record.size() % 8 != 0) {
+    if (record.empty()) {
+        if (error) *error = emptyResponseError(httpStatus);
+        return false;
+    }
+    if (record.size() % 8 != 0) {
         if (error) {
             *error = "level data is damaged" + status + " (" + std::to_string(record.size()) + " bytes)";
         }

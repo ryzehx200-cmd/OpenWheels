@@ -92,11 +92,15 @@ public:
                                int* page, int* perPage, std::string* error);
     static bool parseLevelList(const std::string& body, int httpStatus, const std::string& contentEncoding,
                                std::vector<OnlineLevelInfo>& levels, int* page, int* perPage, std::string* error);
+    static bool parseLevelList(const std::string& body, int httpStatus, const std::string& contentEncoding,
+                               bool allowEmpty, std::vector<OnlineLevelInfo>& levels, int* page, int* perPage,
+                               std::string* error);
 
 private:
     HWApi();
     struct Pending;
-    void post(const std::string& endpoint, const std::string& body,
+    bool isCancelled(RequestId id) const;
+    void post(RequestId id, const std::string& endpoint, const std::string& body,
               std::function<void(bool ok, const std::string& error, const std::string& response,
                                  int httpStatus, const std::string& contentEncoding)> done);
     void pump();
@@ -105,6 +109,7 @@ private:
     std::vector<Pending*> _queue;
     bool _busy = false;
     double _lastRequestTime = -1e9;
+    double _nextAllowedTime = -1e9;
     RequestId _nextId = 1;
     std::vector<RequestId> _cancelled;
     std::string _fixtures;  // OW_ONLINE_FIXTURES
